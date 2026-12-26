@@ -24,7 +24,7 @@ class SessionHistoryDatabaseTestCase(unittest.TestCase):
     def test_additive_initialization_and_sync_preserve_all_existing_data(self):
         with sqlite3.connect(database.DB_PATH) as conn:
             conn.execute("DROP TABLE sessions_log")
-            conn.execute("INSERT INTO record VALUES ('A','r','m','Album','Artist','[]',1)")
+            conn.execute("INSERT INTO record (id, release_id, master_id, title, artist, sides, linked) VALUES ('A','r','m','Album','Artist','[]',1)")
             conn.execute("INSERT INTO stylus VALUES ('1','Stylus',123.45,500,1000,1)")
             conn.execute("INSERT INTO status VALUES ('2026-10-24')")
         before = self.other_tables()

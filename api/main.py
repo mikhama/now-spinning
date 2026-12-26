@@ -339,13 +339,14 @@ def list_records():
     records = []
     for row in rows:
         sides = json.loads(row["sides"]) if isinstance(row["sides"], str) else row["sides"]
+        cover_name = row["release_id"] if row["part"] is None else f'{row["release_id"]}-{row["part"]}'
         records.append({
             "id": row["id"],
             "release_id": row["release_id"],
             "master_id": row["master_id"],
             "title": row["title"],
             "artist": row["artist"],
-            "cover_image": "images/albums/" + row["release_id"] + ".jpeg",
+            "cover_image": "images/albums/" + cover_name + ".jpeg",
             "linked": bool(row["linked"]),
             "sides": sides,
         })

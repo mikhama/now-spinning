@@ -13,6 +13,7 @@ from unittest.mock import mock_open, patch
 import api.main as api_main
 from api.main import app, build_initial_events, is_boardless_mode, runtime_state
 from api.services.db import database
+from api.services.sync.data_extractor import extract_data
 from api.stylus_hours_cli import main as stylus_hours_command
 
 
@@ -225,6 +226,75 @@ class LinkingApiTestCase(unittest.TestCase):
         self.sync_local_collection(remote)
         self.assertEqual({s["id"]: s["hours"] for s in database.get_all_styli()}, expected)
         self.assertEqual([s["id"] for s in database.get_all_styli() if s["active"]], ["3"])
+
+    def test_init_db_adds_part_column_without_losing_data(self):
+        self.insert_record("1", linked=1)
+        self.insert_stylus("1", distance_hours=12.5)
+        database.save_playback_sessions([("1", "2026-01-01T00:00:00Z", 60)])
+        conn = database._get_connection()
+        try:
+            conn.execute("ALTER TABLE record DROP COLUMN part")
+            conn.commit()
+        finally:
+            conn.close()
+
+        for _ in range(2):
+            database.init_db()
+            record, = database.get_all_records()
+            self.assertIsNone(record["part"])
+            self.assertEqual((record["id"], record["release_id"], record["linked"]), ("1", "release-1", 1))
+            self.assertEqual(database.get_all_styli()[0]["hours"], 12.5)
+            self.assertEqual(len(database.get_playback_sessions()), 1)
+
+    def test_sync_supports_release_parts(self):
+        repo = Path(self.tmpdir.name) / "parts-repo"
+        images_dest = Path(self.tmpdir.name) / "images"
+        (repo / "data" / "albums").mkdir(parents=True)
+        (repo / "images").mkdir()
+        (repo / "data" / "styli.json").write_text("[]")
+        collection = [
+            {"id": "54", "release_id": "123", "master_id": "1"},
+            {"id": "55", "release_id": "456", "master_id": "2", "part": 0},
+            {"id": "56", "release_id": "456", "master_id": "2", "part": 1},
+        ]
+
+        def add_album(name):
+            (repo / "data" / "albums" / (name + ".json")).write_text(json.dumps({
+                "title": "Album " + name, "artist": "Artist",
+                "sides": [{"side_label": "A", "tracks": [{"title": "Song " + name, "time": "1:00"}]}],
+            }))
+            (repo / "images" / (name + ".jpeg")).write_bytes(b"cover")
+
+        def sync():
+            (repo / "data" / "collection.json").write_text(json.dumps(collection))
+            with patch("api.main.TMP_REPO_DIR", str(repo)), patch("api.main.IMAGES_DEST", str(images_dest)), \
+                    patch("api.services.sync.git_sync.clone_or_pull"):
+                self.assertIn("Sync complete", self.client.post("/sync").get_data(as_text=True))
+            return {r["id"]: r for r in self.client.get("/records").get_json()}
+
+        for name in ("123", "456-0", "456-1"):
+            add_album(name)
+        records = sync()
+        self.assertEqual(len(records), 3)
+        for record_id, release_id, name in (("54", "123", "123"), ("55", "456", "456-0"), ("56", "456", "456-1")):
+            record = records[record_id]
+            self.assertEqual(record["release_id"], release_id)
+            self.assertEqual(record["title"], "Album " + name)
+            self.assertEqual(record["sides"][0]["tracks"][0]["title"], "Song " + name)
+            self.assertEqual(record["cover_image"], "images/albums/" + name + ".jpeg")
+            self.assertTrue((images_dest / (name + ".jpeg")).is_file())
+
+        self.assertEqual(self.client.post("/records/55/link").status_code, 200)
+        del collection[1]["part"]
+        add_album("456")
+        record = sync()["55"]
+        self.assertEqual(record["cover_image"], "images/albums/456.jpeg")
+        self.assertTrue(record["linked"])
+
+        # A missing part must not silently use the whole-release file.
+        (repo / "data" / "albums" / "456-1.json").unlink()
+        with self.assertRaisesRegex(FileNotFoundError, r"456-1\.json"):
+            extract_data(str(repo))
 
     def test_fresh_app_process_loads_offline_total_after_sync(self):
         self.insert_stylus("1", distance_hours=102.4)

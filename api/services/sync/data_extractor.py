@@ -23,7 +23,9 @@ def extract_data(repo_dir):
     missing = []
     for entry in collection:
         release_id = str(entry.get("release_id", ""))
-        album_file = os.path.join(repo_dir, "data", "albums", release_id + ".json")
+        part = entry.get("part")
+        album_name = release_id if part is None else f"{release_id}-{part}"
+        album_file = os.path.join(repo_dir, "data", "albums", album_name + ".json")
         if not os.path.isfile(album_file):
             missing.append(album_file)
             continue
@@ -36,6 +38,7 @@ def extract_data(repo_dir):
             "title": album_data.get("title", ""),
             "artist": album_data.get("artist", ""),
             "sides": album_data.get("sides", []),
+            "part": part,
         }
         records.append(record)
 

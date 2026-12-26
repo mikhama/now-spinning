@@ -55,6 +55,9 @@ def init_db():
         """)
         with conn:
             conn.execute("BEGIN IMMEDIATE")
+            # Upgrade in place: deleting the database would lose links, stylus hours and history.
+            if "part" not in {column[1] for column in conn.execute("PRAGMA table_info(record)")}:
+                conn.execute("ALTER TABLE record ADD COLUMN part INTEGER")
             _normalize_active_stylus(conn)
     finally:
         conn.close()
@@ -110,9 +113,9 @@ def upsert_records(records_list):
         for r in records_list:
             sides_json = r["sides"] if isinstance(r["sides"], str) else _json.dumps(r["sides"])
             conn.execute(
-                """INSERT INTO record (id, release_id, master_id, title, artist, sides) VALUES (?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(id) DO UPDATE SET release_id=excluded.release_id, master_id=excluded.master_id, title=excluded.title, artist=excluded.artist, sides=excluded.sides""",
-                (r["id"], r["release_id"], r["master_id"], r["title"], r["artist"], sides_json),
+                """INSERT INTO record (id, release_id, master_id, title, artist, sides, part) VALUES (?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET release_id=excluded.release_id, master_id=excluded.master_id, title=excluded.title, artist=excluded.artist, sides=excluded.sides, part=excluded.part""",
+                (r["id"], r["release_id"], r["master_id"], r["title"], r["artist"], sides_json, r.get("part")),
             )
         conn.commit()
     finally:
@@ -138,7 +141,7 @@ def get_all_records():
     conn = _get_connection()
     try:
         conn.row_factory = sqlite3.Row
-        rows = conn.execute("SELECT id, release_id, master_id, title, artist, sides, linked FROM record").fetchall()
+        rows = conn.execute("SELECT id, release_id, master_id, title, artist, sides, linked, part FROM record").fetchall()
         return [dict(row) for row in rows]
     finally:
         conn.close()
