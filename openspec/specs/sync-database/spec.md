@@ -11,11 +11,20 @@ The system SHALL maintain a `stylus` table with the following columns: `id` (TEX
 - **THEN** the `stylus` table SHALL exist with columns: id (TEXT PK), name (TEXT), distance_hours (REAL), capacity_min_hours (REAL), capacity_max_hours (REAL), active (INTEGER)
 
 ### Requirement: SQLite database has record table
-The system SHALL maintain a `record` table with the following columns: `id` (TEXT, PRIMARY KEY), `release_id` (TEXT), `master_id` (TEXT), `title` (TEXT), `artist` (TEXT), `sides` (TEXT, JSON), `linked` (INTEGER, DEFAULT 0).
+The system SHALL maintain a `record` table with the following columns: `id` (TEXT, PRIMARY KEY), `release_id` (TEXT), `master_id` (TEXT), `title` (TEXT), `artist` (TEXT), `sides` (TEXT, JSON), `linked` (INTEGER, DEFAULT 0), `part` (INTEGER, nullable). `part` SHALL be NULL for a record whose collection entry has no part.
 
 #### Scenario: Record table schema
 - **WHEN** the database is initialized
-- **THEN** the `record` table SHALL exist with columns: id (TEXT PK), release_id (TEXT), master_id (TEXT), title (TEXT), artist (TEXT), sides (TEXT storing JSON), linked (INTEGER DEFAULT 0)
+- **THEN** the `record` table SHALL exist with columns: id (TEXT PK), release_id (TEXT), master_id (TEXT), title (TEXT), artist (TEXT), sides (TEXT storing JSON), linked (INTEGER DEFAULT 0), part (INTEGER, nullable)
+
+#### Scenario: Parts of one release are separate records
+- **WHEN** sync imports entries "55", "56" and "57" with the same `release_id` and parts `0`, `1` and `2`
+- **THEN** three records SHALL be stored, each with its own part, title and sides
+
+#### Scenario: Part changes on a later sync
+- **WHEN** a stored record's collection entry gains, changes or loses its part
+- **THEN** the next successful sync SHALL store the new value, using NULL when the part was removed
+- **AND** the record's linked state SHALL be preserved
 
 ### Requirement: SQLite database has status table
 The system SHALL maintain a `status` table with the following column: `updated_at` (TEXT, date).
@@ -54,18 +63,40 @@ The data extractor SHALL strip leading zeros from record IDs before storing them
 - **THEN** the extracted record SHALL have `id: "5"`
 
 ### Requirement: Manual DB deletion for schema changes
-Schema changes are applied by manually deleting the `data/now-spinning.db` file. The `init_db()` function SHALL use `CREATE TABLE IF NOT EXISTS` and SHALL NOT drop tables automatically.
+Additive schema changes SHALL be applied during normal database initialization without requiring manual deletion of `data/now-spinning.db`: the `sessions_log` table, and the nullable `part` column on `record` for an existing table that lacks it. Other schema changes are still applied by manually deleting the `data/now-spinning.db` file. The `init_db()` function SHALL use `CREATE TABLE IF NOT EXISTS` and SHALL NOT drop tables automatically.
 
 #### Scenario: Database init preserves existing data
 - **WHEN** `init_db()` is called and the record table already exists
 - **THEN** the existing record table and its data SHALL be preserved
+- **AND** existing stylus totals and playback history SHALL be preserved
+
+#### Scenario: Existing database gains the part column
+- **WHEN** `init_db()` is called on a database whose `record` table has no `part` column
+- **THEN** the column SHALL be added with NULL for existing records
+- **AND** linked states, stylus hours and playback history SHALL be preserved
+
+#### Scenario: Repeated initialization
+- **WHEN** `init_db()` is called again after the column was added or the history table was created
+- **THEN** it SHALL succeed without changing stored records
 
 ### Requirement: Data extractor resolves album files from release_id
-The data extractor SHALL resolve album data files at `data/albums/<release_id>.json` within the repo directory.
+The data extractor SHALL resolve album data files at `data/albums/<release_id>.json` within the repo directory when a collection entry has no `part`, and at `data/albums/<release_id>-<part>.json` when it has one. Part `0` SHALL be treated as a present part.
 
 #### Scenario: Album file path
 - **WHEN** a collection entry has `release_id: "30348842"`
 - **THEN** the extractor SHALL look for `data/albums/30348842.json`
+
+#### Scenario: Album file path with a part
+- **WHEN** a collection entry has `release_id: "16032457"` and `part: 1`
+- **THEN** the extractor SHALL look for `data/albums/16032457-1.json`
+
+#### Scenario: Album file path with part zero
+- **WHEN** a collection entry has `release_id: "16032457"` and `part: 0`
+- **THEN** the extractor SHALL look for `data/albums/16032457-0.json`
+
+#### Scenario: Part album file is missing
+- **WHEN** an entry has a part and only `data/albums/<release_id>.json` exists
+- **THEN** the extractor SHALL report the `<release_id>-<part>.json` file as missing rather than use the other file
 
 ### Requirement: Data extractor fails on missing files
 The data extractor SHALL raise an error when required files are missing: `styli.json`, `collection.json`, or any album files referenced by the collection.
@@ -217,3 +248,23 @@ Deletion SHALL use an existing database with the active-selection check and dele
 #### Scenario: Deleted entry returns through sync
 - **WHEN** a locally deleted ID is present in a later collection sync
 - **THEN** it SHALL be reimported with zero hours without replacing the current selection
+
+### Requirement: Additive playback history storage
+Normal database initialization SHALL add `sessions_log` with an integer primary key `id`, nonempty local `record_id`, `session_started_at` text, and positive integer `session_duration_sec`, preserving existing records and stylus totals. Writers SHALL store UTC ISO 8601 timestamps with an explicit offset. History SHALL survive initialization and collection sync, including later loss of record metadata.
+
+#### Scenario: Upgrade existing database
+- **WHEN** initialization runs against a database containing records and stylus totals
+- **THEN** it SHALL create the history table without changing those records or totals
+- **AND** repeated initialization and collection sync SHALL preserve committed history
+
+#### Scenario: Invalid duration
+- **WHEN** a history write supplies zero, negative, or fractional seconds
+- **THEN** the database SHALL reject the write
+
+### Requirement: Atomic history persistence and deletion
+History batch writes and history clearing SHALL each commit in one transaction and report success only after commit. A failed transaction SHALL leave saved history unchanged. Neither console operation SHALL create a database or upgrade its schema.
+
+#### Scenario: Commit fails
+- **WHEN** a history insert batch or clear cannot commit
+- **THEN** all changes in that transaction SHALL roll back
+- **AND** the operation SHALL report failure
